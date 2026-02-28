@@ -292,4 +292,4 @@ This project is for educational purposes. Feel free to use it as a learning reso
 
 ---
 
-**Live API**: https://medi-store-backend-sigma.vercel.app
+**Live API**: https://medi-store-backend-sigma.vercel.app/helth
