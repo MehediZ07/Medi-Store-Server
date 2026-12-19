@@ -1,168 +1,67 @@
+import type { Prisma, UserRole, UserStatus } from '@prisma/client';
+import { HttpError } from '../../lib/http';
+import { type PageRequest, toPage } from '../../lib/pagination';
 import { prisma } from '../../lib/prisma';
-import { calculatePagination, formatPaginationResponse, PaginationOptions } from '../../helpers/paginationSortingHelper';
+import { getSales } from '../../lib/sales';
 
-export const adminService = {
-  async getAllUsers(paginationOptions: PaginationOptions) {
-    const { page, limit, skip, sortBy, sortOrder } = calculatePagination(paginationOptions);
+const person = { select: { id: true, name: true, email: true } };
+const items = { include: { medicine: { select: { id: true, name: true, image: true, price: true, seller: person } } } };
 
-    const [users, total] = await Promise.all([
-      prisma.user.findMany({
-        skip,
-        take: limit,
-        orderBy: { [sortBy]: sortOrder },
-        include: {
-          _count: {
-            select: { 
-              medicines: true, 
-              orders: true, 
-              reviews: true 
-            },
-          },
-        },
-      }),
-      prisma.user.count(),
-    ]);
+// One order is one purchase; its parcels are never counted as further orders.
+const purchases = { parentOrderId: null } satisfies Prisma.OrderWhereInput;
 
-    return formatPaginationResponse(users, total, page, limit);
-  },
+export async function listUsers(page: PageRequest, filter: { search?: string; role?: UserRole }) {
+  const where: Prisma.UserWhereInput = { role: filter.role };
+  if (filter.search) {
+    where.OR = [
+      { name: { contains: filter.search, mode: 'insensitive' } },
+      { email: { contains: filter.search, mode: 'insensitive' } },
+    ];
+  }
+  const [users, total] = await Promise.all([
+    prisma.user.findMany({
+      where, skip: page.skip, take: page.limit, orderBy: page.orderBy,
+      include: { _count: { select: { medicines: true, orders: { where: purchases }, reviews: true } } },
+    }),
+    prisma.user.count({ where }),
+  ]);
+  return toPage(users, total, page);
+}
 
-  async updateUserStatus(userId: string, status: string) {
-    return await prisma.user.update({
-      where: { id: userId },
-      data: { status: status as any },
-    });
-  },
+export async function setUserStatus(adminId: string, id: string, status: UserStatus) {
+  if (id === adminId) throw new HttpError(409, 'You cannot change your own access.');
+  return prisma.$transaction(async (tx) => {
+    const user = await tx.user.update({ where: { id }, data: { status } });
+    // Somebody who loses access is signed out everywhere at once.
+    if (status !== 'ACTIVE') await tx.session.deleteMany({ where: { userId: id } });
+    return user;
+  });
+}
 
-  async getAllOrders(paginationOptions: PaginationOptions) {
-    const { page, limit, skip, sortBy, sortOrder } = calculatePagination(paginationOptions);
+export async function listOrders(page: PageRequest) {
+  const [orders, total] = await Promise.all([
+    prisma.order.findMany({
+      where: purchases, skip: page.skip, take: page.limit, orderBy: page.orderBy,
+      include: { customer: person, orderItems: items, childOrders: { include: { seller: person, orderItems: items } } },
+    }),
+    prisma.order.count({ where: purchases }),
+  ]);
+  return toPage(orders, total, page);
+}
 
-    const [orders, total] = await Promise.all([
-      prisma.order.findMany({
-        skip,
-        take: limit,
-        orderBy: { [sortBy]: sortOrder },
-        include: {
-          customer: {
-            select: { id: true, name: true, email: true },
-          },
-          orderItems: {
-            include: {
-              medicine: {
-                select: { 
-                  id: true, 
-                  name: true, 
-                  price: true,
-                  seller: {
-                    select: { id: true, name: true, email: true }
-                  }
-                },
-              },
-            },
-          },
-        },
-      }),
-      prisma.order.count(),
-    ]);
-
-    return formatPaginationResponse(orders, total, page, limit);
-  },
-
-  async getAllSellers(paginationOptions: PaginationOptions) {
-    const { page, limit, skip, sortBy, sortOrder } = calculatePagination(paginationOptions);
-
-    const [sellers, total] = await Promise.all([
-      prisma.user.findMany({
-        where: { role: 'SELLER' },
-        skip,
-        take: limit,
-        orderBy: { [sortBy]: sortOrder },
-        include: {
-          _count: {
-            select: { 
-              medicines: true, 
-              orders: true 
-            },
-          },
-        },
-      }),
-      prisma.user.count({ where: { role: 'SELLER' } }),
-    ]);
-
-    return formatPaginationResponse(sellers, total, page, limit);
-  },
-
-  async getDashboardStats() {
-    const [
-      totalUsers,
-      totalSellers,
-      totalCustomers,
-      totalMedicines,
-      totalOrders,
-      totalReviews,
-      totalRevenue,
-      recentOrders,
-      topSellingMedicines,
-    ] = await Promise.all([
+export async function getDashboard() {
+  const [totalUsers, totalSellers, totalCustomers, totalMedicines, totalOrders, totalReviews, byStatus, recentOrders, sales] =
+    await Promise.all([
       prisma.user.count(),
       prisma.user.count({ where: { role: 'SELLER' } }),
       prisma.user.count({ where: { role: 'CUSTOMER' } }),
       prisma.medicine.count(),
-      prisma.order.count(),
+      prisma.order.count({ where: purchases }),
       prisma.review.count(),
-      prisma.order.aggregate({
-        _sum: { totalAmount: true },
-      }).then(result => result._sum.totalAmount || 0),
-      prisma.order.findMany({
-        take: 5,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          customer: {
-            select: { name: true, email: true },
-          },
-          orderItems: {
-            include: {
-              medicine: {
-                select: { name: true },
-              },
-            },
-          },
-        },
-      }),
-      prisma.orderItem.groupBy({
-        by: ['medicineId'],
-        _sum: { quantity: true },
-        _count: { medicineId: true },
-        orderBy: { _sum: { quantity: 'desc' } },
-        take: 5,
-      }).then(async (items) => {
-        const medicineIds = items.map(item => item.medicineId);
-        const medicines = await prisma.medicine.findMany({
-          where: { id: { in: medicineIds } },
-          select: { id: true, name: true, price: true },
-        });
-        
-        return items.map(item => {
-          const medicine = medicines.find(m => m.id === item.medicineId);
-          return {
-            id: item.medicineId,
-            name: medicine?.name || 'Unknown',
-            totalSold: item._sum.quantity || 0,
-            revenue: (item._sum.quantity || 0) * (medicine?.price || 0),
-          };
-        });
-      }),
+      prisma.order.groupBy({ by: ['status'], where: purchases, _count: { _all: true } }),
+      prisma.order.findMany({ where: purchases, take: 5, orderBy: { createdAt: 'desc' }, include: { customer: person } }),
+      getSales(),
     ]);
-
-    return {
-      totalUsers,
-      totalSellers,
-      totalCustomers,
-      totalMedicines,
-      totalOrders,
-      totalReviews,
-      totalRevenue,
-      recentOrders,
-      topSellingMedicines,
-    };
-  },
-};
+  const ordersByStatus = byStatus.map(({ status, _count }) => ({ status, count: _count._all }));
+  return { totalUsers, totalSellers, totalCustomers, totalMedicines, totalOrders, totalReviews, ordersByStatus, recentOrders, ...sales };
+}

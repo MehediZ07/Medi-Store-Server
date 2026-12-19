@@ -1,9 +1,13 @@
 import { Router } from 'express';
-import { medicineController } from './medicine.controller';
+import { ok, okPage, route } from '../../lib/http';
+import * as medicines from './medicine.service';
 
-const router = Router();
+export const medicineRouter = Router();
 
-router.get('/', medicineController.getAllMedicines);
-router.get('/:id', medicineController.getMedicineById);
+medicineRouter.get('/', route(async (req, res) => {
+  okPage(res, 'Medicines', await medicines.listMedicines(medicines.readMedicineQuery(req.query)));
+}));
 
-export const medicineRouter = router;
+medicineRouter.get('/:id', route(async (req, res) => {
+  ok(res, 'One medicine', await medicines.getMedicine(req.params.id));
+}));

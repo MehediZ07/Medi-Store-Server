@@ -1,314 +1,113 @@
+import type { OrderStatus } from '@prisma/client';
+import { HttpError } from '../../lib/http';
+import { type PageRequest, toPage } from '../../lib/pagination';
 import { prisma } from '../../lib/prisma';
-import { calculatePagination, formatPaginationResponse, PaginationOptions } from '../../helpers/paginationSortingHelper';
+import { getSales } from '../../lib/sales';
+import { canMove, refreshParent, restock } from '../order/order.status';
+import type { CreateMedicineInput, UpdateMedicineInput } from './seller.schema';
 
-export const sellerService = {
-  async addMedicine(sellerId: string, data: {
-    name: string;
-    description?: string;
-    price: number;
-    stock: number;
-    image?: string;
-    categoryId: string;
-  }) {
-    return await prisma.medicine.create({
-      data: {
-        ...data,
-        sellerId,
-      },
-      include: {
-        category: true,
-        seller: {
-          select: { id: true, name: true, email: true },
-        },
-      },
+const LOW_STOCK = 10;
+const customer = { select: { id: true, name: true, email: true } };
+const product = { category: { select: { id: true, name: true } }, _count: { select: { reviews: true, orderItems: true } } };
+
+const ownOrders = (sellerId: string) => ({ orderItems: { some: { medicine: { sellerId } } } });
+const ownItems = (sellerId: string) => ({
+  where: { medicine: { sellerId } },
+  include: { medicine: { select: { id: true, name: true, image: true, price: true } } },
+});
+
+// --- Medicines ---
+
+export const addMedicine = (sellerId: string, data: CreateMedicineInput) =>
+  prisma.medicine.create({ data: { ...data, sellerId }, include: product });
+
+export function updateMedicine(id: string, sellerId: string, { isActive, ...data }: UpdateMedicineInput) {
+  const status = data.status ?? (isActive === undefined ? undefined : isActive ? 'ACTIVE' : 'INACTIVE');
+  return prisma.medicine.update({ where: { id, sellerId }, data: { ...data, status }, include: product });
+}
+
+/** A medicine that was ever ordered stays in the books and only leaves the shop. */
+export async function removeMedicine(id: string, sellerId: string): Promise<'deleted' | 'hidden'> {
+  const medicine = await prisma.medicine.findFirst({ where: { id, sellerId }, include: product });
+  if (!medicine) throw new HttpError(404, 'This medicine does not exist.');
+  if (medicine._count.orderItems) {
+    await prisma.medicine.update({ where: { id }, data: { status: 'INACTIVE' } });
+    return 'hidden';
+  }
+  await prisma.medicine.delete({ where: { id } });
+  return 'deleted';
+}
+
+export async function listMedicines(sellerId: string, page: PageRequest) {
+  const [medicines, total] = await Promise.all([
+    prisma.medicine.findMany({ where: { sellerId }, skip: page.skip, take: page.limit, orderBy: page.orderBy, include: product }),
+    prisma.medicine.count({ where: { sellerId } }),
+  ]);
+  return toPage(medicines.map((medicine) => ({ ...medicine, isActive: medicine.status === 'ACTIVE' })), total, page);
+}
+
+// --- Orders ---
+
+export async function listOrders(sellerId: string, page: PageRequest) {
+  const where = ownOrders(sellerId);
+  const [orders, total] = await Promise.all([
+    prisma.order.findMany({
+      where, skip: page.skip, take: page.limit, orderBy: page.orderBy,
+      include: { customer, orderItems: ownItems(sellerId) },
+    }),
+    prisma.order.count({ where }),
+  ]);
+  return toPage(orders, total, page);
+}
+
+export async function moveOrder(id: string, sellerId: string, status: OrderStatus) {
+  return prisma.$transaction(async (tx) => {
+    const order = await tx.order.findFirst({
+      where: { id, ...ownOrders(sellerId) },
+      select: { status: true, parentOrderId: true },
     });
-  },
-
-  async updateMedicine(id: string, sellerId: string, data: any) {
-    return await prisma.medicine.update({
-      where: {
-        id,
-        sellerId,
-      },
-      data,
-      include: {
-        category: true,
-        seller: {
-          select: { id: true, name: true, email: true },
-        },
-      },
-    });
-  },
-
-  async deleteMedicine(id: string, sellerId: string) {
-    return await prisma.medicine.delete({
-      where: {
-        id,
-        sellerId,
-      },
-    });
-  },
-
-  async getSellerMedicines(sellerId: string, paginationOptions: PaginationOptions) {
-    const { page, limit, skip, sortBy, sortOrder } = calculatePagination(paginationOptions);
-
-    const [medicines, total] = await Promise.all([
-      prisma.medicine.findMany({
-        where: { sellerId },
-        skip,
-        take: limit,
-        orderBy: { [sortBy]: sortOrder },
-        select: {
-          id: true,
-          name: true,
-          description: true,
-          price: true,
-          stock: true,
-          image: true,
-          status: true,
-          createdAt: true,
-          category: {
-            select: {
-              id: true,
-              name: true,
-            },
-          },
-          _count: {
-            select: { reviews: true, orderItems: true },
-          },
-        },
-      }),
-      prisma.medicine.count({ where: { sellerId } }),
-    ]);
-
-    const medicinesWithIsActive = medicines.map(medicine => ({
-      ...medicine,
-      isActive: medicine.status === 'ACTIVE',
-    }));
-
-    return formatPaginationResponse(medicinesWithIsActive, total, page, limit);
-  },
-
-  async getSellerOrders(sellerId: string, paginationOptions: PaginationOptions) {
-    const { page, limit, skip, sortBy, sortOrder } = calculatePagination(paginationOptions);
-
-    const [orders, total] = await Promise.all([
-      prisma.order.findMany({
-        where: {
-          orderItems: {
-            some: {
-              medicine: {
-                sellerId,
-              },
-            },
-          },
-        },
-        skip,
-        take: limit,
-        orderBy: { [sortBy]: sortOrder },
-        include: {
-          customer: {
-            select: { id: true, name: true, email: true },
-          },
-          orderItems: {
-            where: {
-              medicine: {
-                sellerId,
-              },
-            },
-            include: {
-              medicine: true,
-            },
-          },
-        },
-      }),
-      prisma.order.count({
-        where: {
-          orderItems: {
-            some: {
-              medicine: {
-                sellerId,
-              },
-            },
-          },
-        },
-      }),
-    ]);
-
-    return formatPaginationResponse(orders, total, page, limit);
-  },
-
-  async updateOrderStatus(orderId: string, sellerId: string, status: string) {
-    const order = await prisma.order.findFirst({
-      where: {
-        id: orderId,
-        orderItems: {
-          some: {
-            medicine: {
-              sellerId,
-            },
-          },
-        },
-      },
-    });
-
-    if (!order) {
-      throw new Error('Order not found or unauthorized');
+    if (!order) throw new HttpError(404, 'This order does not exist.');
+    if (!canMove(order.status, status)) {
+      throw new HttpError(409, `An order that is ${order.status.toLowerCase()} cannot become ${status.toLowerCase()}.`);
     }
+    // The old state is part of the condition, so two clicks cannot both count.
+    const { count } = await tx.order.updateMany({ where: { id, status: order.status }, data: { status } });
+    if (!count) throw new HttpError(409, 'This order has just been changed. Please reload.');
+    if (status === 'CANCELLED') await restock(tx, id);
+    if (order.parentOrderId) await refreshParent(tx, order.parentOrderId);
+    return tx.order.findUniqueOrThrow({ where: { id }, include: { customer, orderItems: ownItems(sellerId) } });
+  }, { timeout: 20_000 });
+}
 
-    return await prisma.order.update({
-      where: { id: orderId },
-      data: { status: status as any },
-      include: {
-        customer: {
-          select: { id: true, name: true, email: true },
-        },
-        orderItems: {
-          include: {
-            medicine: true,
-          },
-        },
-      },
-    });
-  },
+// --- Dashboard and profile ---
 
-  async getSellerProfile(sellerId: string) {
-    return await prisma.user.findUnique({
-      where: { id: sellerId },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        image: true,
-        role: true,
-        status: true,
-        createdAt: true,
-        _count: {
-          select: {
-            medicines: true,
-            orders: true,
-          },
-        },
-      },
-    });
-  },
+export async function getDashboard(sellerId: string) {
+  const own = ownOrders(sellerId);
+  const [totalMedicines, activeMedicines, lowStock, totalOrders, pendingOrders, recentOrders, sales] = await Promise.all([
+    prisma.medicine.count({ where: { sellerId } }),
+    prisma.medicine.count({ where: { sellerId, status: 'ACTIVE' } }),
+    prisma.medicine.findMany({
+      where: { sellerId, status: 'ACTIVE', stock: { lte: LOW_STOCK } },
+      orderBy: { stock: 'asc' },
+      take: 5,
+      select: { id: true, name: true, stock: true, image: true },
+    }),
+    prisma.order.count({ where: own }),
+    prisma.order.count({ where: { ...own, status: 'PLACED' } }),
+    prisma.order.findMany({
+      where: own, take: 5, orderBy: { createdAt: 'desc' },
+      include: { customer, orderItems: ownItems(sellerId) },
+    }),
+    getSales(sellerId),
+  ]);
+  return { totalMedicines, activeMedicines, lowStock, totalOrders, pendingOrders, recentOrders, ...sales };
+}
 
-  async updateSellerProfile(sellerId: string, data: { name?: string; image?: string }) {
-    return await prisma.user.update({
-      where: { id: sellerId },
-      data,
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        image: true,
-        role: true,
-        status: true,
-        updatedAt: true,
-      },
-    });
-  },
-
-  async getSellerDashboard(sellerId: string) {
-    const [
-      totalMedicines,
-      activeMedicines,
-      totalOrders,
-      pendingOrders,
-      totalRevenue,
-      recentOrders,
-      topSellingMedicines,
-    ] = await Promise.all([
-      prisma.medicine.count({ where: { sellerId } }),
-      prisma.medicine.count({ where: { sellerId, status: 'ACTIVE' } }),
-      prisma.order.count({
-        where: {
-          orderItems: {
-            some: {
-              medicine: { sellerId },
-            },
-          },
-        },
-      }),
-      prisma.order.count({
-        where: {
-          status: 'PLACED',
-          orderItems: {
-            some: {
-              medicine: { sellerId },
-            },
-          },
-        },
-      }),
-      prisma.orderItem.aggregate({
-        where: {
-          medicine: { sellerId },
-        },
-        _sum: {
-          price: true,
-        },
-      }).then(result => result._sum.price || 0),
-      prisma.order.findMany({
-        where: {
-          orderItems: {
-            some: {
-              medicine: { sellerId },
-            },
-          },
-        },
-        take: 5,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          customer: {
-            select: { name: true, email: true },
-          },
-          orderItems: {
-            where: {
-              medicine: { sellerId },
-            },
-            include: {
-              medicine: {
-                select: { name: true },
-              },
-            },
-          },
-        },
-      }),
-      prisma.orderItem.groupBy({
-        where: {
-          medicine: { sellerId },
-        },
-        by: ['medicineId'],
-        _sum: { quantity: true },
-        orderBy: { _sum: { quantity: 'desc' } },
-        take: 5,
-      }).then(async (items) => {
-        const medicineIds = items.map(item => item.medicineId);
-        const medicines = await prisma.medicine.findMany({
-          where: { id: { in: medicineIds } },
-          select: { id: true, name: true, price: true },
-        });
-        
-        return items.map(item => {
-          const medicine = medicines.find(m => m.id === item.medicineId);
-          return {
-            id: item.medicineId,
-            name: medicine?.name || 'Unknown',
-            totalSold: item._sum.quantity || 0,
-            revenue: (item._sum.quantity || 0) * (medicine?.price || 0),
-          };
-        });
-      }),
-    ]);
-
-    return {
-      totalMedicines,
-      activeMedicines,
-      totalOrders,
-      pendingOrders,
-      totalRevenue,
-      recentOrders,
-      topSellingMedicines,
-    };
-  },
-};
+export const getProfile = (id: string) =>
+  prisma.user.findUniqueOrThrow({
+    where: { id },
+    select: {
+      id: true, name: true, email: true, image: true, role: true, status: true, createdAt: true,
+      _count: { select: { medicines: true, sellerOrders: true } },
+    },
+  });

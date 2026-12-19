@@ -1,6 +1,5 @@
 generator client {
   provider = "prisma-client-js"
-  previewFeatures = ["driverAdapters"]
 }
 
 datasource db {
@@ -22,6 +21,7 @@ model Session {
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  @@index([userId])
   @@map("sessions")
 }
 
@@ -43,6 +43,7 @@ model Account {
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  @@index([userId])
   @@map("accounts")
 }
 
@@ -85,10 +86,10 @@ model User {
   // Relations
   sessions      Session[]
   accounts      Account[]
-  medicines     Medicine[] 
-  orders        Order[]    
+  medicines     Medicine[]
+  orders        Order[]
   sellerOrders  Order[]    @relation("SellerOrders")
-  reviews       Review[] 
+  reviews       Review[]
 
   @@map("users")
 }
@@ -133,6 +134,8 @@ model Medicine {
   orderItems OrderItem[]
   reviews    Review[]
 
+  @@index([sellerId])
+  @@index([categoryId])
   @@map("medicines")
 }
 
@@ -153,14 +156,14 @@ model Order {
   parentOrderId String?     // For linking child orders to parent
   totalAmount   Float
   status        OrderStatus @default(PLACED)
-  
+
   // Shipping Address
   fullName      String
   address       String
   city          String
   zipCode       String
   phone         String
-  
+
   createdAt     DateTime    @default(now())
   updatedAt     DateTime    @updatedAt
 
@@ -171,6 +174,9 @@ model Order {
   childOrders   Order[]     @relation("OrderHierarchy")
   orderItems    OrderItem[]
 
+  @@index([customerId])
+  @@index([sellerId])
+  @@index([parentOrderId])
   @@map("orders")
 }
 
@@ -186,6 +192,8 @@ model OrderItem {
   order    Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
   medicine Medicine @relation(fields: [medicineId], references: [id])
 
+  @@index([orderId])
+  @@index([medicineId])
   @@map("order_items")
 }
 
@@ -195,7 +203,7 @@ model Review {
   id         String   @id @default(cuid())
   customerId String
   medicineId String
-  rating     Int      @db.SmallInt 
+  rating     Int      @db.SmallInt
   comment    String?
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
@@ -204,7 +212,7 @@ model Review {
   customer User     @relation(fields: [customerId], references: [id], onDelete: Cascade)
   medicine Medicine @relation(fields: [medicineId], references: [id], onDelete: Cascade)
 
-
   @@unique([customerId, medicineId])
+  @@index([medicineId])
   @@map("reviews")
 }

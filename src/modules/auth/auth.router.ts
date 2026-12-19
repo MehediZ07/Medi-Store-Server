@@ -1,16 +1,29 @@
 import { Router } from 'express';
-import * as authController from './auth.controller';
-import { authenticate } from '../../middlewares/auth';
+import { ok, route } from '../../lib/http';
+import { authenticate, currentUser, guardDemo } from '../../middlewares/auth';
+import { validate } from '../../middlewares/validate';
+import { loginSchema, profileSchema, registerSchema } from './auth.schema';
+import * as auth from './auth.service';
 
-const router = Router();
+export const authRouter = Router();
 
-// Public routes
-router.post('/register', authController.signup);
-router.post('/login', authController.signin);
+authRouter.post('/register', validate(registerSchema), route(async (req, res) => {
+  ok(res, 'Your account is ready.', await auth.register(req.body), 201);
+}));
 
-// Protected routes
-router.get('/me', authenticate, authController.getMe);
-router.patch('/profile', authenticate, authController.updateProfile);
-router.post('/sign-out', authenticate, authController.signout);
+authRouter.post('/login', validate(loginSchema), route(async (req, res) => {
+  ok(res, 'You are signed in.', await auth.login(req.body));
+}));
 
-export default router;
+authRouter.post('/sign-out', authenticate, route(async (req, res) => {
+  await auth.logout(currentUser(req).token);
+  ok(res, 'You are signed out.');
+}));
+
+authRouter.get('/me', authenticate, route(async (req, res) => {
+  ok(res, 'Your account', await auth.getAccount(currentUser(req).id));
+}));
+
+authRouter.patch('/profile', authenticate, guardDemo, validate(profileSchema), route(async (req, res) => {
+  ok(res, 'Your profile is saved.', await auth.updateProfile(currentUser(req).id, req.body));
+}));

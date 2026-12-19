@@ -1,82 +1,65 @@
-import { Request, Response, NextFunction } from 'express';
+import type { NextFunction, Request, Response } from 'express';
+import type { UserRole } from '@prisma/client';
 import jwt from 'jsonwebtoken';
-import { PrismaClient } from '@prisma/client';
+import { env } from '../config/env';
+import { HttpError, route } from '../lib/http';
+import { prisma } from '../lib/prisma';
 
-const prisma = new PrismaClient();
-
-export interface AuthenticatedRequest extends Request {
-  user?: {
-    id: string;
-    email: string;
-    name: string;
-    role: string;
-    status: string;
-  };
+export interface CurrentUser {
+  id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  token: string;
 }
 
-export const authenticate = async (
-  req: AuthenticatedRequest,
-  res: Response,
-  next: NextFunction
-) => {
-  try {
-    const authHeader = req.headers.authorization;
-    
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({
-        success: false,
-        message: 'Authentication required',
-      });
-    }
+const users = new WeakMap<Request, CurrentUser>();
 
-    const token = authHeader.substring(7);
-    const decoded = jwt.verify(token, process.env.BETTER_AUTH_SECRET || 'fallback-secret') as any;
-    
-    const user = await prisma.user.findUnique({
-      where: { id: decoded.id },
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        role: true,
-        status: true,
-        emailVerified: true
-      }
-    });
+/** The signed-in user. Only call it behind `authenticate`. */
+export function currentUser(req: Request): CurrentUser {
+  const user = users.get(req);
+  if (!user) throw new HttpError(401, 'Please sign in first.');
+  return user;
+}
 
-    if (!user || user.status !== 'ACTIVE') {
-      return res.status(401).json({
-        success: false,
-        message: 'Invalid authentication token',
-      });
-    }
-
-    req.user = user as any;
-    next();
-  } catch (error) {
-    return res.status(401).json({
-      success: false,
-      message: 'Invalid authentication token',
-    });
-  }
+const bearer = (req: Request) => {
+  const header = req.headers.authorization;
+  return header?.startsWith('Bearer ') ? header.slice(7) : null;
 };
 
-export const authorize = (...roles: string[]) => {
-  return (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
-    if (!req.user) {
-      return res.status(401).json({
-        success: false,
-        message: 'Authentication required',
-      });
+/** A token counts while its signature is valid and its session still exists. */
+export const authenticate = (req: Request, res: Response, next: NextFunction) => {
+  route(async () => {
+    const token = bearer(req);
+    if (!token) throw new HttpError(401, 'Please sign in first.');
+    try {
+      jwt.verify(token, env.jwtSecret);
+    } catch {
+      throw new HttpError(401, 'Your session has ended. Please sign in again.');
     }
-
-    if (!roles.includes(req.user.role)) {
-      return res.status(403).json({
-        success: false,
-        message: 'Insufficient permissions',
-      });
+    const session = await prisma.session.findUnique({
+      where: { token },
+      select: { expiresAt: true, user: { select: { id: true, email: true, name: true, role: true, status: true } } },
+    });
+    if (!session || session.expiresAt < new Date() || session.user.status !== 'ACTIVE') {
+      throw new HttpError(401, 'Your session has ended. Please sign in again.');
     }
-
+    const { status: _status, ...user } = session.user;
+    users.set(req, { ...user, token });
     next();
-  };
+  })(req, res, next);
+};
+
+export const authorize = (...roles: UserRole[]) => (req: Request, _res: Response, next: NextFunction) => {
+  if (!roles.includes(currentUser(req).role)) return next(new HttpError(403, 'Your account may not do this.'));
+  next();
+};
+
+/** Keeps the public demo accounts from changing the shop for everybody else. */
+export const guardDemo = (req: Request, _res: Response, next: NextFunction) => {
+  const changes = !['GET', 'HEAD', 'OPTIONS'].includes(req.method);
+  if (changes && env.readOnlyAccounts.includes(currentUser(req).email.toLowerCase())) {
+    return next(new HttpError(403, 'This demo account can look at everything but not change it.'));
+  }
+  next();
 };

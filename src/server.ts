@@ -1,29 +1,17 @@
 import app from './app';
+import { env } from './config/env';
 import { prisma } from './lib/prisma';
 
-const PORT = process.env.PORT || 3000;
+async function start() {
+  await prisma.$connect();
+  const server = app.listen(env.port, () => console.log(`MediStore API: http://localhost:${env.port}`));
 
-async function startServer() {
-  try {
-    await prisma.$connect();
-
-    app.listen(PORT, () => {
-      console.log(`MediStore API server is running on port ${PORT}`);
-    });
-  } catch (error) {
-    console.error('❌ Failed to start server:', error);
-    process.exit(1);
-  }
+  const stop = () => server.close(() => prisma.$disconnect().finally(() => process.exit(0)));
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
 }
 
-process.on('SIGINT', async () => {
-  await prisma.$disconnect();
-  process.exit(0);
+start().catch((error) => {
+  console.error('The API could not start:', error);
+  process.exit(1);
 });
-
-process.on('SIGTERM', async () => {
-  await prisma.$disconnect();
-  process.exit(0);
-});
-
-startServer();

@@ -1,295 +1,143 @@
-# MediStore Backend
+# MediStore API
 
-A comprehensive medicine store API built with Node.js, Express, Prisma, and PostgreSQL. Features JWT authentication, role-based access control, and complete e-commerce functionality.
+REST API of MediStore, an online pharmacy where several sellers offer their
+medicines in one shop. Customers buy from all of them in a single order, every
+seller sends their own parcel, and an administrator looks after the users and
+the categories.
 
-## Features
+- Website: https://medistore-frontend.vercel.app ([source](https://github.com/MehediZ07/Medi-Srote-Client))
+- API: https://medi-store-backend-sigma.vercel.app
 
-- **JWT Authentication**: Secure token-based authentication with immediate login (no email verification)
-- **Medicine Management**: Complete medicine catalog with categories and stock management
-- **Order System**: Order placement and management with status tracking
-- **Review System**: Customer reviews and ratings for medicines
-- **Category Management**: Medicine categories for better organization
-- **Admin Panel**: User management and platform statistics
-- **Seller Dashboard**: Seller medicine and order management with analytics
-- **Search & Filtering**: Advanced medicine search with multiple filters
-- **Role-based Access**: Customer, Seller, and Admin role management
+This is a portfolio project. No real medicine is sold.
 
-## Tech Stack
+## Built with
 
-- **Runtime**: Node.js with TypeScript
-- **Framework**: Express.js
-- **Database**: PostgreSQL with Prisma ORM
-- **Authentication**: Custom JWT implementation with bcrypt
-- **Validation**: Zod for request validation
-- **Development**: tsx for TypeScript execution
-- **Deployment**: Vercel
+Node.js, TypeScript, Express, Prisma, PostgreSQL, Zod, JSON Web Tokens and bcrypt.
 
-## Project Structure
+## Run it on your computer
+
+You need Node.js 20 or newer and a PostgreSQL database.
+
+```bash
+git clone https://github.com/MehediZ07/Medi-Store-Server.git
+cd Medi-Store-Server
+npm install
+cp .env.example .env     # then fill in the values
+npm run db:deploy        # creates the tables
+npm run seed -- orders   # 24 medicines, demo accounts and, with "orders", demo orders
+npm run dev              # http://localhost:3000
+```
+
+| Variable | Meaning |
+| --- | --- |
+| `DATABASE_URL` | Address of the PostgreSQL database. |
+| `JWT_SECRET` | Long random text that signs the sessions. The API does not start without it. |
+| `APP_URL` | Addresses of the website that may call the API, separated by commas. |
+| `PORT` | Optional, 3000 by default. |
+| `DEMO_READONLY_EMAILS` | Optional. Accounts that may look at everything but change nothing. |
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Starts the API and restarts it after a change. |
+| `npm run check` | Checks the types. |
+| `npm run build`, `npm start` | Builds to `dist/` and runs the build. |
+| `npm run db:migrate` | Creates a migration after a change of the schema. |
+| `npm run seed` | Adds the demo shop. It updates what it finds and deletes nothing. |
+| `npm run admin -- you@example.com "Your Name"` | Creates an administrator with the password in `ADMIN_PASSWORD`. |
+
+Nobody can register as an administrator through the API.
+
+## How the code is organised
 
 ```
+api/index.ts            entry point on Vercel
+prisma/                 schema and migrations
 src/
-├── app.ts                    # Express app configuration
-├── server.ts                 # Server entry point
-├── lib/
-│   ├── auth.ts              # Better Auth configuration (minimal)
-│   └── prisma.ts            # Database client setup
-├── middlewares/
-│   ├── auth.ts              # JWT authentication middleware
-│   ├── globalErrorHandler.ts # Global error handling
-│   ├── notFound.ts          # 404 handler
-│   └── roleValidation.ts    # Role validation middleware
-├── modules/
-│   ├── auth/                # Authentication module
-│   │   ├── auth.controller.ts
-│   │   ├── auth.service.ts
-│   │   └── auth.router.ts
-│   ├── medicine/            # Medicine management module
-│   ├── order/               # Order management module
-│   ├── review/              # Review system module
-│   ├── category/            # Category management module
-│   ├── seller/              # Seller management module
-│   └── admin/               # Admin management module
-├── helpers/
-│   └── paginationSortingHelper.ts # Pagination utility
-└── scripts/
-    ├── seedAdmin.ts         # Admin user seeding script
-    └── seedDatabase.ts      # Database seeding script
-
-prisma/
-├── schema.prisma            # Prisma schema with all models
-└── migrations/              # Database migration files
+  app.ts                Express app: JSON, CORS, the routers, the error handler
+  server.ts             starts the app on a computer or server
+  config/               environment variables and the rules of the shop
+  lib/                  Prisma client, errors, paging, sales figures
+  middlewares/          sign-in and roles, validation, errors
+  modules/<name>/
+    <name>.router.ts    addresses, who may use them, and the answer
+    <name>.schema.ts    what a request may contain (Zod)
+    <name>.service.ts   the work and the database
+  scripts/              catalogue, seed, administrator
 ```
 
-## Getting Started
+The router asks `authenticate` and `authorize` who is calling and `validate`
+what was sent. The service does the work and throws an `HttpError` when
+something is not allowed. One error handler turns every error into the same kind
+of answer.
 
-### Prerequisites
+## Rules worth knowing
 
-- Node.js (v18+)
-- PostgreSQL database (Neon recommended)
-- npm or yarn package manager
+- **Prices come from the database.** The browser sends only which medicine and
+  how many. The server works out the total.
+- **An order takes its stock in one transaction,** and only if enough is left,
+  so two people cannot buy the last pack.
+- **One purchase, one parcel per seller.** The purchase is a parent order, and
+  each seller gets a child order with only their own items. The state of the
+  purchase follows its parcels.
+- **A parcel moves one step at a time:** `PLACED`, `PROCESSING`, `SHIPPED`,
+  `DELIVERED`. Before it is shipped it can be cancelled, and its medicine goes
+  back on the shelf.
+- **Only buyers review.** A customer can review a medicine once, after it was
+  delivered.
+- **A medicine that was ordered is never deleted,** only hidden, so old orders
+  stay complete.
+- **A suspended account is signed out at once,** because every request checks
+  the session in the database.
 
-### Installation
+## Addresses
 
-1. **Clone the repository**
-   ```bash
-   git clone <repository-url>
-   cd MediStoreBackend
-   ```
+Answers look like `{ "success": true, "message": "...", "data": ... }`. Lists
+add `pagination`, and errors have `"success": false` and a message for people.
+Send the token of the sign-in as `Authorization: Bearer <token>`.
 
-2. **Install dependencies**
-   ```bash
-   npm install
-   ```
+| Method | Address | Who | What |
+| --- | --- | --- | --- |
+| POST | `/api/auth/register` | everybody | New customer or seller |
+| POST | `/api/auth/login` | everybody | Sign in, returns the token |
+| POST | `/api/auth/sign-out` | signed in | Ends the session |
+| GET | `/api/auth/me` | signed in | Own account |
+| PATCH | `/api/auth/profile` | signed in | Change own account |
+| GET | `/api/categories`, `/api/categories/:id` | everybody | Categories with the number of medicines |
+| POST, PUT, DELETE | `/api/categories`, `/api/categories/:id` | administrator | Manage categories |
+| GET | `/api/medicines` | everybody | Search, filter, sort and page the medicines |
+| GET | `/api/medicines/:id` | everybody | One medicine with its reviews |
+| POST | `/api/orders` | customer | Place an order |
+| GET | `/api/orders`, `/api/orders/:id` | customer | Own orders with their parcels |
+| PATCH | `/api/orders/:id/cancel` | customer | Cancel before anything is prepared |
+| GET | `/api/reviews/medicine/:medicineId` | everybody | Reviews of a medicine |
+| GET | `/api/reviews/allowed/:medicineId` | signed in | May I review this medicine? |
+| POST, PUT, DELETE | `/api/reviews`, `/api/reviews/:id` | customer | Own reviews |
+| GET | `/api/seller/dashboard` | seller | Sales, best sellers, low stock |
+| GET, POST, PUT, DELETE | `/api/seller/medicines`, `/api/seller/medicines/:id` | seller | Own medicines |
+| GET | `/api/seller/orders` | seller | Own parcels |
+| PATCH | `/api/seller/orders/:id/status` | seller | Move a parcel one step on |
+| GET, PUT | `/api/seller/profile` | seller | Own shop |
+| GET | `/api/admin/dashboard` | administrator | Figures of the whole shop |
+| GET | `/api/admin/users`, `/api/admin/sellers` | administrator | Find accounts |
+| PATCH | `/api/admin/users/:id` | administrator | Suspend and reactivate an account |
+| GET | `/api/admin/orders` | administrator | All purchases |
 
-3. **Environment Setup**
-   ```bash
-   cp .env.example .env
-   ```
-   
-   Update `.env` with your configuration:
-   ```env
-   DATABASE_URL="postgresql://username:password@host:port/database?sslmode=require"
-   PORT=3000
-   APP_URL="http://localhost:4000"
-   BETTER_AUTH_SECRET="your-super-secret-jwt-key"
-   NODE_ENV="development"
-   ```
+`GET /api/medicines` understands `search`, `categories` (ids separated by
+commas), `minPrice`, `maxPrice`, `inStock=true`, `sortBy` (`createdAt`, `name`,
+`price`, `stock`), `sortOrder`, `page` and `limit` (at most 100).
 
-4. **Database Setup**
-   ```bash
-   # Generate Prisma client
-   npx prisma generate
-   
-   # Push database schema
-   npx prisma db push
-   
-   # Seed admin user and categories
-   npx tsx src/scripts/seedAdmin.ts
-   
-   # Seed sample data
-   npx tsx src/scripts/seedDatabase.ts
-   ```
+## Demo accounts
 
-5. **Start Development Server**
-   ```bash
-   npm run dev
-   ```
+| Role | E-mail | Password |
+| --- | --- | --- |
+| Customer | john.customer@email.com | customer123 |
+| Seller | pharma.one@email.com | seller123 |
+| Administrator | admin@medistore.com | admin123 |
 
-The server will start at `http://localhost:3000`
+In the live demo the administrator may look at everything but change nothing.
 
-## Production Deployment
+## Deploy
 
-**Live API**: `https://medi-store-backend-sigma.vercel.app`
-
-### Deploy to Vercel
-```bash
-# Deploy to production
-vercel --prod
-```
-
-## API Documentation
-
-### Base URLs
-- **Production**: `https://medi-store-backend-sigma.vercel.app`
-- **Development**: `http://localhost:3000`
-
-### Authentication Endpoints
-- `POST /api/auth/register` - Register new user
-- `POST /api/auth/login` - Login user (returns JWT token)
-- `GET /api/auth/me` - Get current user
-- `POST /api/auth/sign-out` - Logout user
-
-### Authentication Header
-```
-Authorization: Bearer <jwt-token>
-```
-
-### Medicine Endpoints
-- `GET /api/medicines` - Get all medicines (with filtering)
-- `GET /api/medicines/:id` - Get medicine details
-
-### Category Endpoints
-- `GET /api/categories` - Get all categories
-- `GET /api/categories/:id` - Get category details
-- `POST /api/categories` - Create category (admin only)
-- `PUT /api/categories/:id` - Update category (admin only)
-- `DELETE /api/categories/:id` - Delete category (admin only)
-
-### Order Endpoints
-- `POST /api/orders` - Create new order
-- `GET /api/orders` - Get user's orders
-- `GET /api/orders/:id` - Get order details
-
-### Review Endpoints
-- `POST /api/reviews` - Create review
-- `GET /api/reviews/medicine/:medicineId` - Get medicine reviews
-- `PUT /api/reviews/:id` - Update review
-- `DELETE /api/reviews/:id` - Delete review
-
-### Seller Endpoints
-- `GET /api/seller/profile` - Get seller profile
-- `PUT /api/seller/profile` - Update seller profile
-- `GET /api/seller/medicines` - Get seller's medicines
-- `POST /api/seller/medicines` - Add new medicine
-- `PUT /api/seller/medicines/:id` - Update medicine
-- `DELETE /api/seller/medicines/:id` - Delete medicine
-- `GET /api/seller/orders` - Get seller's orders
-- `PATCH /api/seller/orders/:id/status` - Update order status
-- `GET /api/seller/dashboard` - Get seller dashboard stats
-
-### Admin Endpoints
-- `GET /api/admin/users` - Get all users
-- `PATCH /api/admin/users/:id` - Update user status
-- `GET /api/admin/dashboard` - Get dashboard statistics
-- `GET /api/admin/orders` - Get all orders
-- `GET /api/admin/sellers` - Get all sellers
-
-## Authentication Flow
-
-1. **Registration**: User registers with email/password → Account created with `emailVerified: true`
-2. **Login**: User logs in → Receives JWT token (24h expiry)
-3. **API Requests**: Include `Authorization: Bearer <token>` header
-4. **Token Validation**: Server validates JWT and extracts user info
-5. **Logout**: Invalidates session in database
-
-## Database Schema
-
-### Key Models
-
-- **User**: Authentication and profile (CUSTOMER, SELLER, ADMIN roles)
-- **Medicine**: Product catalog with pricing, stock, categories
-- **Category**: Medicine organization
-- **Order**: Customer orders with shipping details
-- **OrderItem**: Individual items within orders
-- **Review**: Customer reviews and ratings
-- **Session**: JWT session management
-- **Account**: Credential storage with hashed passwords
-
-## Test Credentials
-
-### Admin
-- Email: `admin@medistore.com`
-- Password: `admin123`
-
-### Customer
-- Email: `john.customer@email.com`
-- Password: `customer123`
-
-### Seller
-- Email: `pharma.one@email.com`
-- Password: `seller123`
-
-## Security Features
-
-- **JWT Tokens**: Secure stateless authentication
-- **Password Hashing**: bcrypt with salt rounds
-- **Role-based Access**: Customer, Seller, Admin permissions
-- **Input Validation**: Request data validation with Zod
-- **CORS Configuration**: Cross-origin request handling
-- **Error Handling**: Secure error responses
-- **Session Management**: Token expiration and invalidation
-
-## Database Seeding
-
-### Seed Commands
-```bash
-# Seed admin user and categories
-npx tsx src/scripts/seedAdmin.ts
-
-# Seed complete database
-npx tsx src/scripts/seedDatabase.ts
-```
-
-### Seeded Data
-- **1 Admin user**
-- **5 Customer users**
-- **5 Seller users**
-- **8 Categories** (Pain Relief, Antibiotics, Vitamins, etc.)
-- **8 Medicines** with proper stock and pricing
-- **4 Orders** with different statuses
-- **5 Reviews** with ratings and comments
-
-## Development Scripts
-
-```bash
-npm run dev          # Start development server
-npm run build        # Build for production
-npm run start        # Start production server
-npm run lint         # Run ESLint
-```
-
-## Environment Variables
-
-### Development
-```env
-DATABASE_URL="postgresql://localhost:5432/medistore"
-PORT=3000
-APP_URL="http://localhost:4000"
-BETTER_AUTH_SECRET="your-jwt-secret"
-NODE_ENV="development"
-```
-
-### Production
-```env
-DATABASE_URL="your-production-database-url"
-PORT=3000
-APP_URL="your-frontend-url"
-BETTER_AUTH_SECRET="your-production-jwt-secret"
-NODE_ENV="production"
-```
-
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Add tests if applicable
-5. Submit a pull request
-
-## License
-
-This project is for educational purposes. Feel free to use it as a learning resource.
-
----
-
-**Live API**: https://medi-store-backend-sigma.vercel.app/helth
+The API runs as one function on Vercel (`vercel.json`). Set the variables above
+in the project. A deployment does not change the database: run
+`npm run db:deploy` against it first.

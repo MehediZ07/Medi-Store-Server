@@ -1,292 +1,94 @@
+import type { Prisma } from '@prisma/client';
+import { SHIPPING_FEE } from '../../config/shop';
+import { HttpError } from '../../lib/http';
+import { type PageRequest, toPage } from '../../lib/pagination';
 import { prisma } from '../../lib/prisma';
-import { calculatePagination, formatPaginationResponse, PaginationOptions } from '../../helpers/paginationSortingHelper';
+import type { CreateOrderInput } from './order.schema';
+import { restock } from './order.status';
 
-export const orderService = {
-  async createOrder(data: {
-    customerId: string;
-    items: { medicineId: string; quantity: number; price: number }[];
-    shippingAddress: {
-      fullName: string;
-      address: string;
-      city: string;
-      zipCode: string;
-      phone: string;
-    };
-    totalAmount: number;
-  }) {
-    // Group items by seller
-    const itemsBySeller: { [sellerId: string]: any[] } = {};
-    
-    for (const item of data.items) {
-      const medicine = await prisma.medicine.findUnique({
-        where: { id: item.medicineId },
-        include: { seller: true }
+const items = { include: { medicine: { select: { id: true, name: true, image: true, price: true } } } };
+
+// An order as its customer sees it: one parcel per seller. Orders from before
+// the parcels were split carry their medicines directly.
+const forCustomer = {
+  id: true, status: true, totalAmount: true, createdAt: true,
+  fullName: true, address: true, city: true, zipCode: true, phone: true,
+  orderItems: items,
+  childOrders: { orderBy: { createdAt: 'asc' }, include: { seller: { select: { id: true, name: true } }, orderItems: items } },
+} satisfies Prisma.OrderSelect;
+
+const cents = (value: number) => Math.round(value * 100) / 100;
+
+export async function createOrder(customerId: string, { items: wanted, shippingAddress }: CreateOrderInput) {
+  const quantities = new Map<string, number>();
+  for (const { medicineId, quantity } of wanted) {
+    quantities.set(medicineId, (quantities.get(medicineId) ?? 0) + quantity);
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const medicines = await tx.medicine.findMany({ where: { id: { in: [...quantities.keys()] }, status: 'ACTIVE' } });
+    if (medicines.length !== quantities.size) throw new HttpError(409, 'One of the medicines in your cart is no longer sold.');
+
+    // Checking the stock and taking it are one step, so two customers can
+    // never buy the last pack.
+    for (const medicine of medicines) {
+      const quantity = quantities.get(medicine.id)!;
+      const { count } = await tx.medicine.updateMany({
+        where: { id: medicine.id, stock: { gte: quantity } },
+        data: { stock: { decrement: quantity } },
       });
-
-      if (!medicine) {
-        throw new Error(`Medicine with id ${item.medicineId} not found`);
-      }
-
-      if (medicine.stock < item.quantity) {
-        throw new Error(`Insufficient stock for ${medicine.name}`);
-      }
-
-      const sellerId = medicine.sellerId;
-      if (!itemsBySeller[sellerId]) {
-        itemsBySeller[sellerId] = [];
-      }
-      
-      itemsBySeller[sellerId].push({
-        ...item,
-        medicine,
-        price: medicine.price
-      });
+      if (!count) throw new HttpError(409, `There are not enough packs of ${medicine.name} left.`);
     }
 
-    // Create parent order
-    const parentOrder = await prisma.order.create({
-      data: {
-        customerId: data.customerId,
-        totalAmount: data.totalAmount,
-        fullName: data.shippingAddress.fullName,
-        address: data.shippingAddress.address,
-        city: data.shippingAddress.city,
-        zipCode: data.shippingAddress.zipCode,
-        phone: data.shippingAddress.phone,
-        status: 'PLACED'
-      }
-    });
+    const bySeller = new Map<string, typeof medicines>();
+    for (const medicine of medicines) bySeller.set(medicine.sellerId, [...(bySeller.get(medicine.sellerId) ?? []), medicine]);
+    const worth = (list: typeof medicines) =>
+      list.reduce((total, medicine) => total + medicine.price * quantities.get(medicine.id)!, 0);
 
-    // Create seller orders
-    const sellerOrders = [];
-    
-    for (const [sellerId, items] of Object.entries(itemsBySeller)) {
-      const sellerTotal = items.reduce((sum, item) => 
-        sum + (item.medicine.price * item.quantity), 0
-      );
-      
-      const sellerOrder = await prisma.order.create({
+    const order = await tx.order.create({
+      data: { customerId, ...shippingAddress, totalAmount: cents(worth(medicines) + SHIPPING_FEE) },
+    });
+    for (const [sellerId, list] of bySeller) {
+      await tx.order.create({
         data: {
-          customerId: data.customerId,
-          sellerId: sellerId,
-          parentOrderId: parentOrder.id,
-          totalAmount: sellerTotal,
-          fullName: data.shippingAddress.fullName,
-          address: data.shippingAddress.address,
-          city: data.shippingAddress.city,
-          zipCode: data.shippingAddress.zipCode,
-          phone: data.shippingAddress.phone,
-          status: 'PLACED',
+          customerId, sellerId, parentOrderId: order.id, ...shippingAddress, totalAmount: cents(worth(list)),
           orderItems: {
-            create: items.map(item => ({
-              medicineId: item.medicineId,
-              quantity: item.quantity,
-              price: item.medicine.price
-            }))
-          }
-        },
-        include: {
-          orderItems: {
-            include: { medicine: true }
-          },
-          seller: {
-            select: { id: true, name: true, email: true }
-          }
-        }
-      });
-      
-      sellerOrders.push(sellerOrder);
-    }
-
-    // Update stock
-    for (const item of data.items) {
-      await prisma.medicine.update({
-        where: { id: item.medicineId },
-        data: {
-          stock: {
-            decrement: item.quantity,
+            create: list.map(({ id, price }) => ({ medicineId: id, quantity: quantities.get(id)!, price })),
           },
         },
       });
     }
+    return { parcels: bySeller.size, order: await tx.order.findUniqueOrThrow({ where: { id: order.id }, select: forCustomer }) };
+  }, { timeout: 20_000 });
+}
 
-    return { parentOrder, sellerOrders };
-  },
+export async function listOrders(customerId: string, page: PageRequest) {
+  const where = { customerId, parentOrderId: null };
+  const [orders, total] = await Promise.all([
+    prisma.order.findMany({ where, skip: page.skip, take: page.limit, orderBy: page.orderBy, select: forCustomer }),
+    prisma.order.count({ where }),
+  ]);
+  return toPage(orders, total, page);
+}
 
-  async getUserOrders(userId: string, paginationOptions: PaginationOptions) {
-    const { page, limit, skip, sortBy, sortOrder } = calculatePagination(paginationOptions);
+export async function getOrder(id: string, customerId: string) {
+  const order = await prisma.order.findFirst({ where: { id, customerId, parentOrderId: null }, select: forCustomer });
+  if (!order) throw new HttpError(404, 'This order does not exist.');
+  return order;
+}
 
-    const [orders, total] = await Promise.all([
-      prisma.order.findMany({
-        where: { 
-          customerId: userId,
-          parentOrderId: null
-        },
-        skip,
-        take: limit,
-        orderBy: { [sortBy]: sortOrder },
-        select: {
-          id: true,
-          status: true,
-          totalAmount: true,
-          createdAt: true,
-          fullName: true,
-          address: true,
-          city: true,
-          zipCode: true,
-          phone: true,
-          childOrders: {
-            include: {
-              seller: {
-                select: { id: true, name: true, email: true }
-              },
-              orderItems: {
-                include: {
-                  medicine: {
-                    select: { id: true, name: true, image: true, price: true },
-                  },
-                },
-              },
-            },
-          },
-        },
-      }),
-      prisma.order.count({ 
-        where: { 
-          customerId: userId,
-          parentOrderId: null 
-        } 
-      }),
-    ]);
-
-    return formatPaginationResponse(orders, total, page, limit);
-  },
-
-  async getOrderById(id: string, userId: string) {
-    return await prisma.order.findFirst({
-      where: {
-        id,
-        customerId: userId,
-        parentOrderId: null
-      },
-      select: {
-        id: true,
-        status: true,
-        totalAmount: true,
-        createdAt: true,
-        fullName: true,
-        address: true,
-        city: true,
-        zipCode: true,
-        phone: true,
-        customer: {
-          select: { id: true, name: true, email: true },
-        },
-        childOrders: {
-          include: {
-            seller: {
-              select: { id: true, name: true, email: true }
-            },
-            orderItems: {
-              include: {
-                medicine: {
-                  select: { id: true, name: true, image: true, price: true },
-                },
-              },
-            },
-          },
-        },
-      },
-    });
-  },
-
-  async cancelOrder(orderId: string, userId: string) {
-    const order = await prisma.order.findFirst({
-      where: {
-        id: orderId,
-        customerId: userId,
-        parentOrderId: null,
-        status: 'PLACED',
-      },
-      include: {
-        childOrders: {
-          include: {
-            orderItems: true,
-          },
-        },
-      },
-    });
-
-    if (!order) {
-      throw new Error('Order not found or cannot be cancelled');
-    }
-
-    // Cancel all child orders and restore stock
-    for (const childOrder of order.childOrders) {
-      await prisma.order.update({
-        where: { id: childOrder.id },
-        data: { status: 'CANCELLED' },
-      });
-
-      for (const item of childOrder.orderItems) {
-        await prisma.medicine.update({
-          where: { id: item.medicineId },
-          data: {
-            stock: {
-              increment: item.quantity,
-            },
-          },
-        });
-      }
-    }
-
-    return await prisma.order.update({
-      where: { id: orderId },
+/** A customer can call off an order until the first seller starts packing. */
+export async function cancelOrder(id: string, customerId: string) {
+  await prisma.$transaction(async (tx) => {
+    const { count } = await tx.order.updateMany({
+      where: { id, customerId, parentOrderId: null, status: 'PLACED' },
       data: { status: 'CANCELLED' },
-      include: {
-        customer: {
-          select: { id: true, name: true, email: true },
-        },
-        childOrders: {
-          include: {
-            seller: {
-              select: { name: true }
-            },
-            orderItems: {
-              include: {
-                medicine: true,
-              },
-            },
-          },
-        },
-      },
     });
-  },
+    if (!count) throw new HttpError(409, 'This order can no longer be cancelled.');
 
-  async updateParentOrderStatus(parentOrderId: string) {
-    const childOrders = await prisma.order.findMany({
-      where: { parentOrderId },
-      select: { status: true }
-    });
-
-    if (childOrders.length === 0) return;
-
-    const statuses = childOrders.map(order => order.status);
-    let parentStatus = 'PLACED';
-
-    if (statuses.every(status => status === 'DELIVERED')) {
-      parentStatus = 'DELIVERED';
-    } else if (statuses.every(status => status === 'CANCELLED')) {
-      parentStatus = 'CANCELLED';
-    } else if (statuses.some(status => status === 'SHIPPED')) {
-      parentStatus = 'PROCESSING';
-    } else if (statuses.some(status => status === 'PROCESSING')) {
-      parentStatus = 'PROCESSING';
-    }
-
-    await prisma.order.update({
-      where: { id: parentOrderId },
-      data: { status: parentStatus as any }
-    });
-  },
-};
+    const parts = await tx.order.findMany({ where: { parentOrderId: id, status: 'PLACED' }, select: { id: true } });
+    await tx.order.updateMany({ where: { id: { in: parts.map((part) => part.id) } }, data: { status: 'CANCELLED' } });
+    for (const part of [{ id }, ...parts]) await restock(tx, part.id);
+  }, { timeout: 20_000 });
+  return getOrder(id, customerId);
+}

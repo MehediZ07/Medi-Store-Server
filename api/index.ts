@@ -1,3 +1,4 @@
+// Entry point on Vercel: the same Express app as a serverless function.
 import app from '../src/app';
 
-module.exports = app;
+export default app;

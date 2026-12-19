@@ -1,16 +1,30 @@
 import { Router } from 'express';
-import { categoryController } from './category.controller';
-import { authenticate, authorize } from '../../middlewares/auth';
+import { ok, route } from '../../lib/http';
+import { authenticate, authorize, guardDemo } from '../../middlewares/auth';
+import { validate } from '../../middlewares/validate';
+import { createCategorySchema, updateCategorySchema } from './category.schema';
+import * as categories from './category.service';
 
-const router = Router();
+export const categoryRouter = Router();
+const admin = [authenticate, authorize('ADMIN'), guardDemo];
 
-// Public routes
-router.get('/', categoryController.getAllCategories);
-router.get('/:id', categoryController.getCategoryById);
+categoryRouter.get('/', route(async (_req, res) => {
+  ok(res, 'All categories', await categories.listCategories());
+}));
 
-// Admin routes
-router.post('/', authenticate, authorize('ADMIN'), categoryController.createCategory);
-router.put('/:id', authenticate, authorize('ADMIN'), categoryController.updateCategory);
-router.delete('/:id', authenticate, authorize('ADMIN'), categoryController.deleteCategory);
+categoryRouter.get('/:id', route(async (req, res) => {
+  ok(res, 'One category', await categories.getCategory(req.params.id));
+}));
 
-export const categoryRouter = router;
+categoryRouter.post('/', admin, validate(createCategorySchema), route(async (req, res) => {
+  ok(res, 'The category is added.', await categories.createCategory(req.body), 201);
+}));
+
+categoryRouter.put('/:id', admin, validate(updateCategorySchema), route(async (req, res) => {
+  ok(res, 'The category is saved.', await categories.updateCategory(req.params.id, req.body));
+}));
+
+categoryRouter.delete('/:id', admin, route(async (req, res) => {
+  await categories.deleteCategory(req.params.id);
+  ok(res, 'The category is deleted.');
+}));
