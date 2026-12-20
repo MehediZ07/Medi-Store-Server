@@ -24,7 +24,7 @@ cd Medi-Store-Server
 npm install
 cp .env.example .env     # then fill in the values
 npm run db:deploy        # creates the tables
-npm run seed -- orders   # 24 medicines, demo accounts and, with "orders", demo orders
+npm run seed -- orders   # 24 medicines, demo accounts and, with "orders", a month of demo orders
 npm run dev              # http://localhost:3000
 ```
 

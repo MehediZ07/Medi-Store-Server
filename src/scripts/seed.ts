@@ -2,7 +2,7 @@
 // deleted: what exists is brought up to date, what is missing is added.
 //
 //   npm run seed            categories, demo accounts and medicines
-//   npm run seed -- orders  also a month of demo orders and reviews, when the shop has none
+//   npm run seed -- orders  also a month of demo orders and reviews, when the last month had none
 import type { OrderStatus } from '@prisma/client';
 import bcrypt from 'bcryptjs';
 import { randomUUID } from 'crypto';
@@ -78,8 +78,10 @@ const REVIEWS: [rating: number, comment: string][] = [
 
 /** A believable month, the same every time: no random numbers. */
 async function seedOrders({ customers, medicines }: Awaited<ReturnType<typeof seedShop>>) {
-  if (await prisma.order.count()) return console.log('The shop already has orders; none were added.');
-  const reviewed = new Set<string>();
+  const monthAgo = new Date(Date.now() - 30 * 86_400_000);
+  if (await prisma.order.count({ where: { createdAt: { gt: monthAgo } } })) return console.log('There are orders from the last month; none were added.');
+  const written = await prisma.review.findMany({ select: { customerId: true, medicineId: true } });
+  const reviewed = new Set(written.map((review) => review.customerId + review.medicineId));
   for (let index = 0; index < 34; index++) {
     const customer = customers[(index * 3 + 1) % customers.length];
     const daysAgo = 29 - Math.floor(index * 0.88);
