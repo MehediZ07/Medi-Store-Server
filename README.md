@@ -34,7 +34,7 @@ npm run dev              # http://localhost:3000
 | `JWT_SECRET` | Long random text that signs the sessions. The API does not start without it. |
 | `APP_URL` | Addresses of the website that may call the API, separated by commas. |
 | `PORT` | Optional, 3000 by default. |
-| `DEMO_READONLY_EMAILS` | Optional. Accounts that may look at everything but change nothing. |
+| `DEMO_READONLY_EMAILS` | Optional. Accounts that change nothing and see no e-mail addresses, telephone numbers or streets. |
 
 | Command | What it does |
 | --- | --- |
@@ -134,7 +134,8 @@ commas), `minPrice`, `maxPrice`, `inStock=true`, `sortBy` (`createdAt`, `name`,
 | Seller | pharma.one@email.com | seller123 |
 | Administrator | admin@medistore.com | admin123 |
 
-In the live demo the administrator may look at everything but change nothing.
+In the live demo the administrator may look at everything but change nothing, and the
+contact details of other people are hidden.
 
 ## Deploy
 
